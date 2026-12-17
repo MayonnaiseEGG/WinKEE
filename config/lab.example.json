@@ -1,0 +1,32 @@
+{
+  "host": {
+    "boxName": "winkee-win10eval",
+    "transport": "net",
+    "winrmUser": "vagrant",
+    "winrmPassword": "vagrant",
+    "bootTimeout": 1500
+  },
+  "debugger": {
+    "name": "debugger",
+    "hostname": "DEBUGGER",
+    "ip": "192.168.56.10",
+    "memory": 6144,
+    "cpus": 4
+  },
+  "debuggee": {
+    "name": "debuggee",
+    "hostname": "DEBUGGEE",
+    "ip": "192.168.56.11",
+    "memory": 4096,
+    "cpus": 2,
+    "serialPipe": "\\\\.\\pipe\\winkee-kd",
+    "kdnetPort": 50000,
+    "kdnetKey": "",
+    "hevdVersion": "latest"
+  },
+  "iso": {
+    "url": "",
+    "sha256": "",
+    "file": "downloads\\win10-ent-eval-x64.iso"
+  }
+}

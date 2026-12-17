@@ -1,0 +1,18 @@
+# local per-machine configuration (contains the KDNET key)
+config/lab.json
+
+# downloaded media and build artefacts
+downloads/
+packer/output-*/
+packer/iso.lock.json
+*.box
+*.iso
+*.ova
+
+# vagrant
+.vagrant/
+logs/
+
+# windows noise
+Thumbs.db
+desktop.ini
