@@ -42,7 +42,8 @@ linked clones and takes a couple of minutes.
 | WinDbg opens but says `Waiting to reconnect` forever | the target booted before the listener existed, or transport mismatch | `.\lab.ps1 reset -Transport <right one>` |
 | no WinDbg window on the debugger desktop | the scheduled task ran before autologon completed | log in to the console once, then `.\lab.ps1 attach` |
 | `WinDbg did not appear within 3 seconds` | task ran in the wrong session | check `WinKEE-WinDbg` task history in Task Scheduler |
-| target hangs at boot with a `Waiting for debugger` banner | this is correct behaviour when a debugger is attached | press `g` in WinDbg to continue |
+| target hangs at boot with a `Waiting for debugger` banner | this is correct behaviour when a debugger is attached | press `g` in WinDbg to continue; the startup script normally presses it for you |
+| `lab.ps1 run` sits for a long time after the reboot | the target bugchecked during boot and WinDbg is holding it, so WinRM never comes back | look at the debugger VM: `!analyze -v`. `vagrant reload` gives up after `host.bootTimeout` seconds |
 | target boots straight to the desktop, no break | listener started after the target | `.\lab.ps1 run` handles the ordering; `attach` alone cannot catch a boot that already happened |
 
 ## Symbols

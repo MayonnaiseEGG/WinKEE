@@ -112,10 +112,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the file layout and the inv
 
 ```powershell
 .\lab.ps1 up        # once per session
-.\lab.ps1 run       # WinDbg breaks in at boot
+.\lab.ps1 run       # target reboots under the debugger, then continues booting
 # ... work, crash the target on purpose ...
 .\lab.ps1 reset     # clean snapshot, listener re-attached, seconds later
 ```
+
+WinDbg catches the initial break and then continues automatically, so the target
+reaches a normal usable state with the debugger attached. Ctrl+Break in WinDbg stops it
+again whenever you want to look around.
 
 Take your own snapshots before a risky experiment, `.\lab.ps1 snapshot -Name before-pool-spray`,
 and come back with `.\lab.ps1 reset -Name before-pool-spray`.

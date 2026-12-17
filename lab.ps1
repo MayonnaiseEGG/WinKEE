@@ -220,7 +220,7 @@ function Ensure-VagrantUp {
     Invoke-Vagrant -Arguments @('up')
 
     Write-Step 'rebooting the debuggee so the kernel debug settings take effect'
-    Invoke-Vagrant -Arguments @('reload', 'debuggee')
+    Invoke-Vagrant -Arguments @('reload', 'debuggee', '--no-provision')
 
     Assert-DebuggeeHealthy -RequireDriver
 
@@ -283,7 +283,7 @@ function Start-DebugSession {
 
     if ($BootTarget) {
         Write-Step 'booting the debuggee into the debugger'
-        Invoke-Vagrant -Arguments @('reload', 'debuggee')
+        Invoke-Vagrant -Arguments @('reload', 'debuggee', '--no-provision')
         Write-Ok 'debuggee rebooted, WinDbg should have caught the initial break'
     }
     else {

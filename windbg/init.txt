@@ -25,3 +25,9 @@
 .echo    .dump /ma C:\lab\dumps\crash.dmp    save a full dump for later
 .echo    .reload /f HEVD.sys   force module symbols after a rebuild
 .echo ==========================================================
+.echo
+.echo  Continuing so the target finishes booting.
+.echo  Break back in with Ctrl+Break when you are ready.
+.echo
+
+g
