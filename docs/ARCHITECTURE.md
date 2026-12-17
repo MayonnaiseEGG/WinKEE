@@ -5,6 +5,7 @@
 ```
 WinKEE/
 ├── lab.ps1                     entrypoint: init, iso, box, up, run, attach, reset, ...
+├── lab.sh                      Linux/macOS wrapper that locates pwsh and runs lab.ps1
 ├── Vagrantfile                 the two VM topology, both transports
 ├── config/
 │   ├── lab.example.json        committed template
@@ -84,6 +85,28 @@ them rather than documenting them and hoping:
    session 0 and is invisible; the scheduled task is what puts it on the desktop.
 6. **Provisioners are idempotent.** They re-run on every `vagrant provision`, and the
    result is snapshotted, so a non-repeatable step corrupts later runs.
+
+## Host portability
+
+One implementation, two hosts. `lab.ps1` is the whole of the host logic and runs on
+Windows PowerShell 5.1 and on PowerShell 7; `lab.sh` exists only to find `pwsh` and hand
+over, so the commands cannot drift between platforms. Everything that touches a Windows
+guest (Vagrant's WinRM provisioner, the PowerShell provisioning scripts, the attach
+script) is identical on both hosts.
+
+What actually differs:
+
+| Concern | Windows host | Linux host |
+|---|---|---|
+| Entrypoint | `lab.ps1` | `lab.sh` → `lab.ps1` |
+| Serial endpoint | named pipe `\.\pipe\winkee-kd` | UNIX socket `/tmp/winkee-kd` |
+| RAM probe | `Get-CimInstance Win32_ComputerSystem` | `/proc/meminfo` |
+| Hypervisor advice | Hyper-V / Windows Hypervisor Platform | `vboxdrv` module, KVM contention |
+| Display | normal window | normal window, or `WINKE_HEADLESS=1` |
+
+Platform specifics are derived at runtime rather than configured, so a `config/lab.json`
+copied between hosts keeps working: `serialPipe`, `serialMode` and `kdSerialPort` are
+optional and fall back to per-host defaults.
 
 ## Why this shape
 

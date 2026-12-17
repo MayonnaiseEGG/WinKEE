@@ -6,7 +6,7 @@ Work down from the first stage that fails. Each stage leaves its own evidence:
 ## Before anything
 
 ```
-.\lab.ps1 doctor
+.\lab.ps1 doctor          # Linux: ./lab.sh doctor
 ```
 
 This checks the host: VirtualBox and Vagrant on PATH, the host-only adapter for the
@@ -63,6 +63,22 @@ linked clones and takes a couple of minutes.
 | reset restores but WinDbg stays dead | the debugger side is not snapshotted, only the target | expected: `reset` restarts the listener on the debugger |
 | driver missing after reset | HEVD was installed as `demand` instead of `system` | re-run provisioning; the service must be `start= system` |
 
+## Linux host
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `VBoxManage: not found` or `Kernel driver not installed (rc=-1908)` | the `vboxdrv` module is not loaded, usually after a kernel upgrade | `sudo modprobe vboxdrv`, or `sudo /sbin/vboxconfig` to rebuild it |
+| `Could not access the VirtualBox COM object` as a normal user | the user is not in the `vboxusers` group | `sudo usermod -aG vboxusers "$USER"`, then log out and back in |
+| `lab.sh: lab.sh needs PowerShell 7` | `pwsh` is not installed | follow the printed instructions, or install the `powershell` package |
+| `pwsh` aborts immediately with a globalization or ICU error | a minimal container or distro without ICU | `lab.sh` sets `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` automatically; if you call `lab.ps1` directly, set it yourself |
+| `vagrant up` fails with no window and no GPU | headless server | `WINKE_HEADLESS=1 ./lab.sh up`, the VMs run without a display |
+| serial transport never connects | a stale `/tmp/winkee-kd` socket from a previous run | `lab.sh up` removes it, or delete it by hand; `serialMode: "tcp"` avoids the socket entirely |
+| everything is very slow, `dmesg` shows VT-x contention | KVM and VirtualBox cannot both own VT-x | stop the KVM guests, or move the lab to the KVM host instead of sharing it |
+
+On Linux the debugger and debuggee windows come from VirtualBox's own GUI. If you are on
+a headless box, run WinDbg inside the debugger VM over RDP instead of expecting a local
+window.
+
 ## Performance
 
 VirtualBox on a host with Hyper-V enabled runs through the Windows Hypervisor Platform,
@@ -85,4 +101,5 @@ vagrant winrm debuggee -c "bcdedit /enum {current}"
 ```
 
 If `vagrant winrm` is not available in your Vagrant version, `vagrant powershell -c "..."`
-does the same job; `lab.ps1` probes for which one exists and uses that.
+does the same job; `lab.ps1` probes for which one exists and uses that. None of this
+changes on Linux: Vagrant talks WinRM to the Windows guests either way.
