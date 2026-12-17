@@ -7,7 +7,9 @@
     repository root on the Windows host.
 
 .EXAMPLE
-    .\lab.ps1 init
+    Windows:  .\lab.ps1 init
+    Linux:    ./lab.sh init
+
     .\lab.ps1 iso -Url 'https://.../WIN10_ENT_EVAL.iso'
     .\lab.ps1 box
     .\lab.ps1 up
@@ -43,6 +45,40 @@ $ConfigPath = Join-Path $RepoRoot 'config' 'lab.json'
 $ConfigExample = Join-Path $RepoRoot 'config' 'lab.example.json'
 $SnapshotName = 'clean'
 
+# Windows PowerShell 5.1 is always Windows and has no $IsWindows, while PowerShell 7
+# defines it everywhere. Checking the edition first keeps both honest.
+$Platform = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    'windows'
+}
+elseif ($IsWindows) { 'windows' }
+elseif ($IsMacOS) { 'macos' }
+else { 'linux' }
+
+# What the user actually types, so hints match their shell.
+$Entry = if ($Platform -eq 'windows') { '.\lab.ps1' } else { './lab.sh' }
+
+function Get-DefaultSerialPipe {
+    # VirtualBox uses a named pipe on Windows and a UNIX domain socket elsewhere.
+    if ($Platform -eq 'windows') { return '\\.\pipe\winkee-kd' }
+    return '/tmp/winkee-kd'
+}
+
+function Get-EffectiveSerialPipe {
+    param($Settings)
+
+    $configured = [string]$Settings.debuggee.serialPipe
+    if ($configured) { return $configured }
+    return Get-DefaultSerialPipe
+}
+
+function Get-EffectiveSerialMode {
+    param($Settings)
+
+    $configured = [string]$Settings.debuggee.serialMode
+    if ($configured) { return $configured }
+    return 'pipe'
+}
+
 function Write-Step {
     param([string]$Message)
     Write-Host "==> $Message" -ForegroundColor Cyan
@@ -68,11 +104,37 @@ function Fail {
     throw $Message
 }
 
+function Add-ConfigDefault {
+    param($Settings, [string]$Section, [string]$Name, $Value)
+
+    $node = $Settings.$Section
+    if ($null -eq $node) { return }
+
+    if ($node.PSObject.Properties.Name -notcontains $Name) {
+        $node | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+    }
+}
+
+function Set-LabConfigDefaults {
+    param($Settings)
+
+    Add-ConfigDefault -Settings $Settings -Section 'host' -Name 'transport' -Value 'net'
+    Add-ConfigDefault -Settings $Settings -Section 'host' -Name 'bootTimeout' -Value 1500
+    Add-ConfigDefault -Settings $Settings -Section 'debuggee' -Name 'serialPipe' -Value ''
+    Add-ConfigDefault -Settings $Settings -Section 'debuggee' -Name 'serialMode' -Value 'pipe'
+    Add-ConfigDefault -Settings $Settings -Section 'debuggee' -Name 'kdSerialPort' -Value 55555
+    Add-ConfigDefault -Settings $Settings -Section 'debuggee' -Name 'kdnetPort' -Value 50000
+    Add-ConfigDefault -Settings $Settings -Section 'debuggee' -Name 'hevdVersion' -Value 'latest'
+    Add-ConfigDefault -Settings $Settings -Section 'iso' -Name 'sha256' -Value ''
+
+    return $Settings
+}
+
 function Get-LabConfig {
     if (-not (Test-Path -LiteralPath $ConfigPath)) {
-        Fail "config/lab.json is missing. Run: .\lab.ps1 init"
+        Fail "config/lab.json is missing. Run: $Entry init"
     }
-    return Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+    return Set-LabConfigDefaults -Settings (Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json)
 }
 
 function Save-LabConfig {
@@ -191,8 +253,16 @@ function Assert-LabConfigValid {
     }
 
     $transport = Get-LabTransport -Settings $Settings
+
+    if ($transport -eq 'serial') {
+        $mode = Get-EffectiveSerialMode -Settings $Settings
+        if (@('pipe', 'tcp') -notcontains $mode) {
+            $errors.Add("debuggee.serialMode '$mode' is not 'pipe' or 'tcp'")
+        }
+    }
+
     if ($transport -eq 'net' -and -not $Settings.debuggee.kdnetKey) {
-        $errors.Add('debuggee.kdnetKey is empty, run: .\lab.ps1 init')
+        $errors.Add("debuggee.kdnetKey is empty, run: $Entry init")
     }
 
     if ($transport -eq 'net') {
@@ -210,12 +280,31 @@ function Assert-LabConfigValid {
     }
 }
 
+function Clear-StaleSerialPipe {
+    param($Settings)
+
+    if ((Get-LabTransport -Settings $Settings) -ne 'serial') { return }
+    if ((Get-EffectiveSerialMode -Settings $Settings) -ne 'pipe') { return }
+
+    # A named pipe on Windows disappears with the VM. A UNIX domain socket does not,
+    # and VirtualBox refuses to bind a path that is already there.
+    if ($Platform -eq 'windows') { return }
+
+    $path = Get-EffectiveSerialPipe -Settings $Settings
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        Write-Hint "removed the stale serial socket $path"
+    }
+}
+
 function Ensure-VagrantUp {
     param($Settings, [switch]$SkipSnapshot)
 
     Assert-LabConfigValid -Settings $Settings
 
     $transport = Get-LabTransport -Settings $Settings
+    Clear-StaleSerialPipe -Settings $Settings
+
     Write-Step "starting both VMs (transport: $transport)"
     Invoke-Vagrant -Arguments @('up')
 
@@ -287,8 +376,56 @@ function Start-DebugSession {
         Write-Ok 'debuggee rebooted, WinDbg should have caught the initial break'
     }
     else {
-        Write-Hint 'the target is already running; use .\lab.ps1 run to catch the next boot'
+        Write-Hint "the target is already running; use $Entry run to catch the next boot"
     }
+}
+
+function Get-HostMemoryGb {
+    try {
+        if ($Platform -eq 'windows') {
+            return [math]::Round((Get-CimInstance -ClassName Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+        }
+
+        $match = Select-String -LiteralPath '/proc/meminfo' -Pattern '^MemTotal:\s+(\d+) kB' -ErrorAction Stop |
+            Select-Object -First 1
+
+        if ($match) {
+            return [math]::Round(([int64]$match.Matches[0].Groups[1].Value * 1KB) / 1GB)
+        }
+    }
+    catch {
+    }
+
+    return $null
+}
+
+function Get-HypervisorWarning {
+    if ($Platform -eq 'windows') {
+        try {
+            if ((Get-CimInstance -ClassName Win32_ComputerSystem).HypervisorPresent) {
+                return 'Hyper-V or the Windows Hypervisor Platform is active. VirtualBox still runs, but nested mode is slower and KDNET timing gets flaky'
+            }
+        }
+        catch {
+        }
+        return $null
+    }
+
+    if ($Platform -eq 'linux') {
+        if (Test-Path -LiteralPath '/dev/kvm') {
+            return 'KVM is available. VirtualBox does not use it, and running both alongside can contend for VT-x, so leave the lab to VirtualBox alone'
+        }
+
+        $vboxDrv = Get-Command 'lsmod' -ErrorAction SilentlyContinue
+        if ($vboxDrv) {
+            $modules = (& $vboxDrv.Source 2>$null) -join "`n"
+            if ($modules -notmatch '(?m)^vboxdrv\s') {
+                return 'the vboxdrv kernel module is not loaded. Start it with: sudo modprobe vboxdrv (or reboot after installing VirtualBox)'
+            }
+        }
+    }
+
+    return $null
 }
 
 function Show-Usage {
@@ -321,7 +458,7 @@ Common options
 function Invoke-Doctor {
     param($Settings)
 
-    Write-Step 'checking host prerequisites'
+    Write-Step "checking host prerequisites on $Platform"
     $problems = [System.Collections.Generic.List[string]]::new()
     $warnings = [System.Collections.Generic.List[string]]::new()
 
@@ -333,7 +470,7 @@ function Invoke-Doctor {
 
     $packer = Get-Command 'packer' -ErrorAction SilentlyContinue
     if ($packer) { Write-Ok "packer $(& $packer.Source version 2>&1 | Select-Object -First 1)" }
-    else { $warnings.Add('packer is not on PATH, `lab.ps1 box` cannot build the base box') }
+    else { $warnings.Add("packer is not on PATH, $Entry box cannot build the base box") }
 
     $vbox = Get-Command 'VBoxManage' -ErrorAction SilentlyContinue
     if ($vbox) {
@@ -354,7 +491,7 @@ function Invoke-Doctor {
     if ($vagrantExe) {
         $boxes = & $vagrantExe.Source box list --machine-readable 2>$null | Out-String
         if ($boxes -match ([regex]::Escape("$boxName,"))) { Write-Ok "box '$boxName' is registered" }
-        else { $problems.Add("box '$boxName' is not registered, run 'lab.ps1 box'") }
+        else { $problems.Add("box '$boxName' is not registered, run: $Entry box") }
     }
 
     $isoPath = Join-Path $RepoRoot $Settings.iso.file
@@ -362,37 +499,41 @@ function Invoke-Doctor {
         Write-Ok ("ISO present ({0:n1} GiB)" -f ((Get-Item -LiteralPath $isoPath).Length / 1GB))
     }
     else {
-        $problems.Add('ISO is missing, run `lab.ps1 iso -Url <link>`')
+        $problems.Add("ISO is missing, run: $Entry iso -Url <link>")
     }
 
     try {
-        $drive = (Get-Item -LiteralPath $RepoRoot).PSDrive.Name
-        $free = (Get-PSDrive -Name $drive).Free / 1GB
-        if ($free -lt 60) { $warnings.Add(("only {0:n0} GiB free on {1}:, both VMs plus the ISO want about 60 GiB" -f $free, $drive)) }
-        else { Write-Ok ("{0:n0} GiB free on {1}:" -f $free, $drive) }
+        $root = [System.IO.Path]::GetPathRoot($RepoRoot)
+        if (-not $root) { $root = '/' }
+
+        $free = [math]::Round([System.IO.DriveInfo]::new($root).AvailableFreeSpace / 1GB)
+        if ($free -lt 60) {
+            $warnings.Add(("only {0:n0} GiB free on {1}, both VMs plus the ISO want about 60 GiB" -f $free, $root))
+        }
+        else {
+            Write-Ok ("{0:n0} GiB free on {1}" -f $free, $root)
+        }
     }
     catch {
         $warnings.Add('could not determine free disk space')
     }
 
     $wantedGb = [math]::Round(([int64]$Settings.debugger.memory + [int64]$Settings.debuggee.memory) / 1KB)
-    try {
-        $computer = Get-CimInstance -ClassName Win32_ComputerSystem
-        $ramGb = [math]::Round($computer.TotalPhysicalMemory / 1GB)
+    $ramGb = Get-HostMemoryGb
 
-        if ($ramGb -lt ($wantedGb + 2)) {
-            $warnings.Add("only $ramGb GiB of RAM, the two guests ask for $wantedGb GiB together")
-        }
-        else {
-            Write-Ok "$ramGb GiB RAM"
-        }
-
-        if ($computer.HypervisorPresent) {
-            $warnings.Add('Hyper-V or the Windows Hypervisor Platform is active. VirtualBox still runs, but nested mode is slower and KDNET timing gets flaky')
-        }
+    if ($null -eq $ramGb) {
+        $warnings.Add('could not determine installed RAM, skipping that check')
     }
-    catch {
-        $warnings.Add('could not query RAM and hypervisor state, skipping those checks')
+    elseif ($ramGb -lt ($wantedGb + 2)) {
+        $warnings.Add("only $ramGb GiB of RAM, the two guests ask for $wantedGb GiB together")
+    }
+    else {
+        Write-Ok "$ramGb GiB RAM"
+    }
+
+    $hypervisorWarning = Get-HypervisorWarning
+    if ($hypervisorWarning) {
+        $warnings.Add($hypervisorWarning)
     }
 
     Write-Host ''
@@ -431,6 +572,12 @@ switch ($Command) {
 
         $settings = Get-LabConfig
 
+        if (-not $settings.debuggee.serialPipe) {
+            $settings.debuggee.serialPipe = Get-DefaultSerialPipe
+            Save-LabConfig -Settings $settings
+            Write-Ok "serial pipe $($settings.debuggee.serialPipe)"
+        }
+
         if (-not $settings.debuggee.kdnetKey) {
             Write-Step 'generating a KDNET key'
             $settings.debuggee.kdnetKey = (& (Join-Path $RepoRoot 'tools' 'new-kdnetkey.ps1')).Trim()
@@ -442,10 +589,10 @@ switch ($Command) {
 
         Write-Host ''
         Write-Host 'Next steps:'
-        Write-Host '  1. .\lab.ps1 iso -Url <evaluation ISO direct link>'
-        Write-Host '  2. .\lab.ps1 box'
-        Write-Host '  3. .\lab.ps1 up'
-        Write-Host '  4. .\lab.ps1 run'
+        Write-Host "  1. $Entry iso -Url <evaluation ISO direct link>"
+        Write-Host "  2. $Entry box"
+        Write-Host "  3. $Entry up"
+        Write-Host "  4. $Entry run"
         return
     }
 
@@ -480,7 +627,7 @@ switch ($Command) {
         $settings = Get-LabConfig
         Ensure-VagrantUp -Settings $settings -SkipSnapshot:$Force.IsPresent
         Write-Host ''
-        Write-Ok 'lab is up; run .\lab.ps1 run to boot the target into WinDbg'
+        Write-Ok "lab is up; run $Entry run to boot the target into WinDbg"
         return
     }
 
@@ -516,6 +663,7 @@ switch ($Command) {
 
         Write-Host ''
         Write-Step 'debug configuration'
+        Write-Host "    host          $Platform"
         Write-Host "    transport     $(Get-LabTransport -Settings $settings)"
         Write-Host "    debugger      $($settings.debugger.ip)"
         Write-Host "    debuggee      $($settings.debuggee.ip)"
@@ -523,7 +671,15 @@ switch ($Command) {
             Write-Host "    KDNET         port $($settings.debuggee.kdnetPort), key $($settings.debuggee.kdnetKey)"
         }
         else {
-            Write-Host "    serial pipe   $($settings.debuggee.serialPipe)"
+            $mode = Get-EffectiveSerialMode -Settings $settings
+            Write-Host "    serial mode   $mode"
+            if ($mode -eq 'tcp') {
+                Write-Host "    serial tcp    client 127.0.0.1:$($settings.debuggee.kdSerialPort)"
+            }
+            else {
+                Write-Host "    serial pipe   $(Get-EffectiveSerialPipe -Settings $settings)"
+            }
+            Write-Host "    debugger end  COM2 at 115200"
         }
         return
     }

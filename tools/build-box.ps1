@@ -77,7 +77,12 @@ if ($existing -and -not $Force) {
     return
 }
 
-$isoPath = Join-Path $repoRoot $config.iso.file
+$isoPath = if ([System.IO.Path]::IsPathRooted($config.iso.file)) {
+    $config.iso.file
+}
+else {
+    [System.IO.Path]::GetFullPath((Join-Path $repoRoot $config.iso.file))
+}
 if (-not (Test-Path -LiteralPath $isoPath)) {
     $url = if ($IsoUrl) { $IsoUrl } else { $config.iso.url }
     Write-Log 'ISO is not downloaded yet, fetching it'

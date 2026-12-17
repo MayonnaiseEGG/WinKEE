@@ -5,8 +5,10 @@ WinKEE supports two transports and picks one per run. KDNET is the default.
 
 ```powershell
 .\lab.ps1 up -Transport net        # KDNET over the host-only network
-.\lab.ps1 run -Transport serial    # serial over a host named pipe
+.\lab.ps1 run -Transport serial    # serial over a host named pipe or UNIX socket
 ```
+
+On Linux use `./lab.sh` with the same arguments.
 
 The choice is written by the debuggee provisioner and by `attach-debuggee.ps1`, and
 `verify-debuggee.ps1` fails if the live state does not match the transport you asked
@@ -60,16 +62,29 @@ Slower, but it does not care about network configuration at all, and it is the f
 that works when the host-only network is the problem.
 
 The important detail is that with **both ends inside VMs** there is no place for a
-host-side WinDbg to open a pipe. The two VMs therefore share a host named pipe directly:
+host-side WinDbg to open a pipe. The two VMs therefore share one host endpoint directly,
+and the debugger VM still sees an ordinary COM port:
 
-| Side | VirtualBox | Guest sees | WinDbg |
+| Side | VirtualBox | Guest sees | What runs there |
 |---|---|---|---|
-| debuggee | `--uart1 0x3F8 4`, `--uartmode1 server \\.\pipe\winkee-kd` | COM1 | target side of the debug link |
-| debugger | `--uart2 0x2F8 3`, `--uartmode2 client \\.\pipe\winkee-kd` | COM2 | `-k com:port=COM2,baud=115200` |
+| debuggee | `--uart1 0x3F8 4`, `--uartmode1 server <endpoint>` | COM1 | the debug port Windows writes kernel packets to |
+| debugger | `--uart2 0x2F8 3`, `--uartmode2 client <endpoint>` | COM2 | `windbg -k com:port=COM2,baud=115200` |
 
-The debuggee is the pipe **server** and the debugger the **client**, so the debuggee has
-to be running before the debugger's WinDbg connects. Start them in the other order and
-WinDbg sits in a reconnect loop until the next reboot of the target:
+The endpoint depends on the host, because VirtualBox implements `server`/`client`
+differently on each:
+
+| Host | Default endpoint | Form |
+|---|---|---|
+| Windows | `\\.\pipe\winkee-kd` | named pipe |
+| Linux, macOS | `/tmp/winkee-kd` | UNIX domain socket |
+
+`lab.ps1 init` writes the right default into `config/lab.json`, so you only need to care
+if you want it somewhere else. A UNIX domain socket survives a crash, and VirtualBox
+refuses to bind one that already exists, so `lab.sh up` removes a stale socket first.
+
+The debuggee is the **server** and the debugger the **client**, so the debuggee has to be
+running before the debugger's WinDbg connects. Start them in the other order and WinDbg
+sits in a reconnect loop until the next reboot of the target:
 
 ```
 .\lab.ps1 run -Transport serial      # starts the listener, then reboots the target
@@ -77,6 +92,20 @@ WinDbg sits in a reconnect loop until the next reboot of the target:
 
 If it is already looping, `.\lab.ps1 reset -Transport serial` restarts the cycle in the
 right order.
+
+### If the socket will not bind
+
+Some VirtualBox builds and hardened kernels refuse to create the UNIX socket at the
+configured path. There is a TCP fallback that avoids the filesystem entirely and stays on
+loopback:
+
+```json
+"debuggee": { "serialMode": "tcp", "kdSerialPort": 55555 }
+```
+
+That switches the debuggee to `--uartmode1 tcpserver 55555` and the debugger to
+`--uartmode2 tcpclient 127.0.0.1:55555`. Nothing listens beyond the loopback interface,
+and WinDbg still connects to COM2 inside the debugger VM, so nothing else changes.
 
 Serial is emulated at 115200 baud, so private symbols for a large driver can take a
 minute or two. KDNET is worth the configuration effort once the network side works.

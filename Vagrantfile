@@ -38,8 +38,43 @@ if TRANSPORT == "net" && KD_KEY.empty?
 end
 
 KD_PORT = DEBUGGEE_CFG.fetch("kdnetPort", 50_000).to_i
-SERIAL_PIPE = DEBUGGEE_CFG.fetch("serialPipe", '\\\\.\\pipe\\winkee-kd')
 HEADLESS = ENV.fetch("WINKE_HEADLESS", "0") == "1"
+
+# VirtualBox exposes a serial port over a named pipe on Windows and a UNIX domain
+# socket everywhere else, so the two guests need different defaults per host.
+WINDOWS_HOST = !!(RbConfig::CONFIG["host_os"] =~ /mswin|mingw|cygwin/i)
+
+SERIAL_MODE = DEBUGGEE_CFG.fetch("serialMode", "pipe").to_s.downcase
+unless %w[pipe tcp].include?(SERIAL_MODE)
+  raise "debuggee.serialMode must be 'pipe' or 'tcp', got '#{SERIAL_MODE}'"
+end
+
+SERIAL_PIPE = begin
+  configured = DEBUGGEE_CFG.fetch("serialPipe", "").to_s
+  if configured.empty?
+    WINDOWS_HOST ? '\\\\.\\pipe\\winkee-kd' : "/tmp/winkee-kd"
+  else
+    configured
+  end
+end
+
+SERIAL_TCP_PORT = DEBUGGEE_CFG.fetch("kdSerialPort", 55_555).to_i
+
+# The debuggee is the pipe server, the debugger the client: the server end has to
+# exist first, which is why the target is started before WinDbg connects.
+def serial_args(uart, side)
+  if SERIAL_MODE == "tcp"
+    if side == :server
+      ["--uartmode#{uart}", "tcpserver", SERIAL_TCP_PORT.to_s]
+    else
+      ["--uartmode#{uart}", "tcpclient", "127.0.0.1:#{SERIAL_TCP_PORT}"]
+    end
+  elsif side == :server
+    ["--uartmode#{uart}", "server", SERIAL_PIPE]
+  else
+    ["--uartmode#{uart}", "client", SERIAL_PIPE]
+  end
+end
 
 Vagrant.configure("2") do |config|
   config.vm.box = HOST_CFG.fetch("boxName")
@@ -79,7 +114,7 @@ Vagrant.configure("2") do |config|
 
       if TRANSPORT == "serial"
         vb.customize ["modifyvm", :id, "--uart2", "0x2F8", "3"]
-        vb.customize ["modifyvm", :id, "--uartmode2", "client", SERIAL_PIPE]
+        vb.customize(["modifyvm", :id] + serial_args(2, :client))
       end
     end
 
@@ -111,7 +146,7 @@ Vagrant.configure("2") do |config|
 
       if TRANSPORT == "serial"
         vb.customize ["modifyvm", :id, "--uart1", "0x3F8", "4"]
-        vb.customize ["modifyvm", :id, "--uartmode1", "server", SERIAL_PIPE]
+        vb.customize(["modifyvm", :id] + serial_args(1, :server))
       end
     end
 

@@ -69,12 +69,18 @@ function Invoke-IsoDownload {
 
     Write-Host "  downloading $SourceUrl"
 
+    # curl.exe is the Windows binary, curl is what Linux and macOS ship. Either is
+    # preferred over Invoke-WebRequest, which buffers the whole file in memory.
     $curl = Get-Command 'curl.exe' -ErrorAction SilentlyContinue
+    if (-not $curl) {
+        $curl = Get-Command 'curl' -ErrorAction SilentlyContinue
+    }
+
     if ($curl) {
         & $curl.Source --fail --location --retry 3 --retry-delay 5 --continue-at - `
             --output $partial $SourceUrl
         if ($LASTEXITCODE -ne 0) {
-            throw "curl.exe failed with exit code $LASTEXITCODE while downloading $SourceUrl"
+            throw "$($curl.Name) failed with exit code $LASTEXITCODE while downloading $SourceUrl"
         }
     }
     else {

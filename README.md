@@ -15,6 +15,13 @@ target after a bugcheck is one more.
 .\lab.ps1 run                     # WinDbg listening, target reboots into it
 ```
 
+On a Linux host the commands are identical, through `./lab.sh`:
+
+```bash
+./lab.sh init && ./lab.sh iso -Url '<direct ISO link>' && ./lab.sh box
+./lab.sh up && ./lab.sh run
+```
+
 After a crash, `.\lab.ps1 reset` restores the snapshot and re-attaches.
 
 ## What you get
@@ -29,13 +36,39 @@ After a crash, `.\lab.ps1 reset` restores the snapshot and re-attaches.
 
 | Component | Version | Notes |
 |---|---|---|
-| Windows host | 10 or 11 | the tooling is PowerShell, it does not run on Linux |
+| Host | Windows 10/11 or Linux | Windows runs `lab.ps1` directly; Linux runs `lab.sh`, which executes the same `lab.ps1` under PowerShell 7 |
 | VirtualBox | 7.x | 6.1 is untested; the graphics and USB settings assume 7 |
 | Vagrant | 2.4+ | |
-| Packer | 1.9+ | only needed for `lab.ps1 box` |
+| Packer | 1.9+ | only needed for `box` |
+| PowerShell | 7+ on Linux, 5.1+ on Windows | `lab.sh` finds `pwsh` for you and explains how to install it if absent |
 | RAM | 10 GB free | 6 GB debugger + 4 GB debuggee |
 | Disk | 60 GB free | ISO ~5 GB, two guests, one base box |
 | Windows media | evaluation ISO | see below |
+
+### Linux host
+
+```bash
+# Debian/Ubuntu
+sudo apt-get install -y virtualbox vagrant
+sudo apt-get install -y powershell          # from the Microsoft package repository
+
+# Packer is a single binary
+curl -fsSL https://releases.hashicorp.com/packer/1.11.2/packer_1.11.2_linux_amd64.zip \
+  | sudo unzip -o -d /usr/local/bin packer && sudo chmod +x /usr/local/bin/packer
+
+./lab.sh doctor
+```
+
+VirtualBox needs its kernel module after every kernel upgrade, and `doctor` says so when
+it is missing:
+
+```bash
+sudo modprobe vboxdrv        # or: sudo /sbin/vboxconfig
+```
+
+Both hosts run the same guests, the same base box and the same `config/lab.json`, so a
+lab created on one can be reasoned about on the other. Only the serial transport differs
+between them; see [docs/TRANSPORTS.md](docs/TRANSPORTS.md).
 
 Both guests are 64-bit; the debuggee is Windows 10 Enterprise Evaluation.
 
@@ -57,6 +90,9 @@ The evaluation image expires after 90 days. Rebuilding with `.\lab.ps1 box -Forc
 the cheapest fix; the lab is snapshot-based, so normal use does not age the target.
 
 ## Commands
+
+Every command exists on both hosts: `lab.ps1 <command>` on Windows, `./lab.sh <command>`
+on Linux.
 
 | Command | What it does |
 |---|---|
@@ -111,7 +147,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the file layout and the inv
 ## Daily loop
 
 ```powershell
-.\lab.ps1 up        # once per session
+.\lab.ps1 up        # once per session          (Linux: ./lab.sh up)
 .\lab.ps1 run       # target reboots under the debugger, then continues booting
 # ... work, crash the target on purpose ...
 .\lab.ps1 reset     # clean snapshot, listener re-attached, seconds later
