@@ -102,7 +102,8 @@ function Get-LabTransport {
 function Invoke-Vagrant {
     param(
         [Parameter(Mandatory)][string[]]$Arguments,
-        [switch]$AllowFailure
+        [switch]$AllowFailure,
+        [switch]$Capture
     )
 
     $vagrant = Resolve-Command -Name 'vagrant' -Hint 'Install Vagrant 2.4 or newer.'
@@ -111,9 +112,16 @@ function Invoke-Vagrant {
         $env:WINKE_TRANSPORT = $Transport
     }
 
+    $output = $null
+
     Push-Location $RepoRoot
     try {
-        & $vagrant @Arguments
+        if ($Capture) {
+            $output = & $vagrant @Arguments 2>&1 | ForEach-Object { "$_" }
+        }
+        else {
+            & $vagrant @Arguments
+        }
         $code = $LASTEXITCODE
     }
     finally {
@@ -121,7 +129,15 @@ function Invoke-Vagrant {
     }
 
     if ($code -ne 0 -and -not $AllowFailure) {
+        if ($Capture) { Write-Host ($output -join "`n") }
         Fail "vagrant $($Arguments[0]) failed with exit code $code"
+    }
+
+    if ($Capture) {
+        return [pscustomobject]@{
+            Code   = $code
+            Output = ($output -join "`n")
+        }
     }
 
     return $code
@@ -155,7 +171,8 @@ function Invoke-GuestCommand {
     )
 
     $shell = Get-GuestShell
-    return Invoke-Vagrant -Arguments @($shell, $Machine, '-c', $RemoteCommand)
+    $result = Invoke-Vagrant -Arguments @($shell, $Machine, '-c', $RemoteCommand) -Capture
+    return $result.Output
 }
 
 function Assert-LabConfigValid {
@@ -205,6 +222,8 @@ function Ensure-VagrantUp {
     Write-Step 'rebooting the debuggee so the kernel debug settings take effect'
     Invoke-Vagrant -Arguments @('reload', 'debuggee')
 
+    Assert-DebuggeeHealthy -RequireDriver
+
     if (-not $SkipSnapshot) {
         Save-LabSnapshot -Name $SnapshotName
     }
@@ -226,6 +245,27 @@ function Save-LabSnapshot {
     Write-Ok "snapshot '$Name' saved"
 }
 
+function Assert-DebuggeeHealthy {
+    param([switch]$RequireDriver)
+
+    Write-Step 'verifying the debuggee boot configuration'
+
+    Invoke-Vagrant -Arguments @('upload', 'scripts/verify-debuggee.ps1',
+                               'C:/lab/scripts/verify-debuggee.ps1', 'debuggee') | Out-Null
+
+    $remote = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\lab\scripts\verify-debuggee.ps1'
+    if ($RequireDriver) { $remote = "$remote -RequireDriver" }
+
+    $result = Invoke-GuestCommand -Machine 'debuggee' -RemoteCommand $remote
+
+    if ($result -notmatch 'WIN KEE VERIFY OK') {
+        Write-Host $result
+        Fail 'the debuggee is not armed for kernel debugging'
+    }
+
+    Write-Ok 'debuggee is armed for kernel debugging'
+}
+
 function Start-DebugSession {
     param($Settings, [switch]$BootTarget)
 
@@ -234,15 +274,17 @@ function Start-DebugSession {
     Write-Step "starting the WinDbg listener in the debugger VM (transport: $transport)"
     Invoke-Vagrant -Arguments @('upload', 'scripts/attach-debuggee.ps1',
                                'C:/lab/scripts/attach-debuggee.ps1', 'debugger') | Out-Null
+    Invoke-Vagrant -Arguments @('upload', 'windbg/init.txt',
+                               'C:/lab/windbg/init.txt', 'debugger') | Out-Null
 
     $remote = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\lab\scripts\attach-debuggee.ps1 -Transport $transport"
     Invoke-GuestCommand -Machine 'debugger' -RemoteCommand $remote | Out-Null
-    Write-Ok 'listener started'
+    Write-Ok 'listener started, check the debugger VM window for the WinDbg console'
 
     if ($BootTarget) {
         Write-Step 'booting the debuggee into the debugger'
         Invoke-Vagrant -Arguments @('reload', 'debuggee')
-        Write-Ok 'debuggee rebooted, WinDbg should catch the initial break'
+        Write-Ok 'debuggee rebooted, WinDbg should have caught the initial break'
     }
     else {
         Write-Hint 'the target is already running; use .\lab.ps1 run to catch the next boot'

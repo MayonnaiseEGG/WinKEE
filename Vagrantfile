@@ -83,7 +83,8 @@ Vagrant.configure("2") do |config|
       end
     end
 
-    machine.vm.provision "common", type: "powershell", path: "provision/common.ps1"
+    machine.vm.provision "common", type: "powershell", path: "provision/common.ps1",
+      args: ["-Role", "debugger"]
 
     machine.vm.provision "debugger", type: "powershell", path: "provision/debugger.ps1",
       args: [
@@ -114,7 +115,8 @@ Vagrant.configure("2") do |config|
       end
     end
 
-    machine.vm.provision "common", type: "powershell", path: "provision/common.ps1"
+    machine.vm.provision "common", type: "powershell", path: "provision/common.ps1",
+      args: ["-Role", "debuggee"]
 
     machine.vm.provision "debuggee", type: "powershell", path: "provision/debuggee.ps1",
       args: [

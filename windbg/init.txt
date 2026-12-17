@@ -1,0 +1,27 @@
+; WinKEE kernel debugging startup script.
+;
+; Passed to WinDbg as  -c "$$><C:\lab\windbg\init.txt"  so it runs at the initial
+; break, which is the only moment where the symbol path is worth setting: after it
+; the workspace remembers the session.
+
+.echo ==========================================================
+.echo  WinKEE kernel debugging session
+.echo ==========================================================
+
+.sympath srv*C:\symbols*https://msdl.microsoft.com/download/symbols;C:\lab\hevd
+.reload
+
+.echo
+.echo  transport attached, symbols reloading in the background
+.echo
+.echo  useful commands for kernel work
+.echo    lm vm HEVD             module info and load address for the target driver
+.echo    !analyze -v            crash analysis, start here after a bugcheck
+.echo    !drvobj HEVD 2         driver object, device objects, dispatch routines
+.echo    !devobj                device object details
+.echo    dt nt!_EPROCESS .      type info, then use dt _EPROCESS <addr>
+.echo    !process 0 0          walk the process list
+.echo    k, kb, kv             stack walks
+.echo    .dump /ma C:\lab\dumps\crash.dmp    save a full dump for later
+.echo    .reload /f HEVD.sys   force module symbols after a rebuild
+.echo ==========================================================
